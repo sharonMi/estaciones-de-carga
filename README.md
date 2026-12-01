@@ -224,6 +224,36 @@ Notas:
   incluye el tramo ESP32 → nube (ver `esp32/ntp_timestamp.ino`).
 - Una latencia negativa indica que el reloj del ESP32 va adelantado respecto al servidor.
 
+## Control de los relés (reservas)
+
+La página y el ESP32 se comunican por HiveMQ Cloud en el tópico `esp32/reles` (mensaje retenido):
+
+```
+{"rele1":1,"rele2":0,"rele3":0,"fin1":1796144400000}
+```
+
+1. El usuario reserva y, al llegar, presiona **«Confirmar llegada»** en Reservar (desde 10 min antes
+   del inicio hasta el fin). Sin confirmar, la estación no se enciende y la reserva queda como
+   `no_confirmada`.
+2. Con la reserva confirmada y en horario, la página publica `releN = 1` y `finN` (hora de fin en ms
+   UTC). Cada navegador solo cambia los relés de las reservas de su usuario.
+3. El ESP32 apaga el relé a la hora `finN` aunque nadie tenga la página abierta o se caiga internet
+   (necesita hora NTP). Cualquier navegador que abra la app también apaga relés vencidos.
+
+### Firmware del ESP32
+
+`esp32/Gabinete_esp32_TS_MQTT_v2/` (3 PZEM-004T, ThingSpeak, HiveMQ y relés por 74HC595).
+Las credenciales no se suben al repositorio:
+
+```bash
+cd esp32/Gabinete_esp32_TS_MQTT_v2
+cp credenciales.example.h credenciales.h   # llenar WiFi, Write API Keys de ThingSpeak y HiveMQ
+```
+
+Abrir `Gabinete_esp32_TS_MQTT_v2.ino` en Arduino IDE y cargarlo. Para probar: reservar 2 minutos,
+confirmar llegada, cerrar la página y verificar en el monitor serie
+`>>> [Hora de fin] R1=0 ...` al terminar.
+
 ## Estructura
 
 | Ruta | Contenido |
@@ -233,7 +263,7 @@ Notas:
 | `app.js` | Lógica compartida: Firebase, fuentes de monitoreo, sincronización temporal y estimación de carga |
 | `firestore.rules` | Reglas de seguridad de Firestore |
 | `raspberry/` | Configuración de Grafana/InfluxDB y servicio de systemd |
-| `esp32/` | Fragmento de sincronización NTP para el ESP32 |
+| `esp32/` | Firmware del ESP32 (`Gabinete_esp32_TS_MQTT_v2/`) y fragmento de NTP para ThingSpeak |
 | `variables*.html`, `SetPoint*.html`, `Invernadero.html` | Páginas del invernadero |
 
 ## Versiones
