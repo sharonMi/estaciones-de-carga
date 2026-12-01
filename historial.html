@@ -92,14 +92,15 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <script src="firebase-config.js"></script>
-    <script src="app.js?v=16"></script>
+    <script src="app.js?v=17"></script>
     <script>
     var allReservations = [];
 
     var estadoBadge = {
         pendiente:  '<span class="badge badge-reserved">Pendiente</span>',
         cancelada:  '<span class="badge badge-offline">Cancelada</span>',
-        completada: '<span class="badge badge-available">Completada</span>'
+        completada: '<span class="badge badge-available">Completada</span>',
+        no_confirmada: '<span class="badge badge-offline">No confirmada</span>'
     };
 
     App.initUI('historial').then(function(ready) {

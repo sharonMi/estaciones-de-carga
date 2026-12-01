@@ -182,10 +182,17 @@
                             <h4><i class="fas fa-clock"></i> Tiempo estimado de carga</h4>
                             <div class="estimate-value" id="estTime">—</div>
                             <div class="estimate-detail" id="estDetail"></div>
-                            <div class="estimate-detail" id="estPrecision" style="margin-top:6px;"></div>
                         </div>
 
-                        <div style="margin-top:20px;">
+                        <div class="alert alert-info" style="margin-top:20px;">
+                            <i class="fas fa-hand-pointer"></i>
+                            <div><strong>Importante:</strong> al llegar a la estación entra a la app y presiona
+                            <strong>«Confirmar llegada»</strong> en tu reservación (puedes hacerlo desde 10 min antes).
+                            La estación se enciende solo después de confirmar; si llegas tarde, carga el tiempo que
+                            quede. Si no confirmas, la estación no se enciende.</div>
+                        </div>
+
+                        <div style="margin-top:12px;">
                             <button type="submit" class="btn btn-primary"><i class="fas fa-check"></i> Confirmar Reservación</button>
                         </div>
                     </form>
@@ -212,7 +219,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <script src="firebase-config.js"></script>
-    <script src="app.js?v=16"></script>
+    <script src="app.js?v=17"></script>
     <script>
     var DETAIL_FIELDS = [
         { key: 'marca',             label: 'Marca / Modelo',              type: 'text',   attrs: 'maxlength="60" list="modelCatalog" placeholder="Ej: NIU NQi GT"' },
@@ -365,11 +372,20 @@
                 return;
             }
             c.innerHTML = vehicles.map(function(v) {
-                return '<div class="reservation-item">' +
-                    '<div class="res-info"><div class="res-station"><i class="fas fa-motorcycle"></i></div>' +
+                return '<div class="vehicle-card">' +
+                    '<div class="reservation-item" style="margin-bottom:0;">' +
+                    '<div class="res-info"><div class="res-station"><i class="fas ' + (v.tipo === 'Patín eléctrico' ? 'fa-bolt' : 'fa-motorcycle') + '"></i></div>' +
                     '<div class="res-details"><h4>' + esc(v.alias) + '</h4><p>' + vehicleSummary(v) + '</p></div></div>' +
-                    '<button class="btn btn-danger btn-sm" data-delete="' + esc(v.id) + '"><i class="fas fa-trash"></i> Eliminar</button></div>';
+                    '<div style="display:flex;gap:8px;">' +
+                    '<button class="btn btn-outline btn-sm" data-edit="' + esc(v.id) + '"><i class="fas fa-pen"></i> Editar</button>' +
+                    '<button class="btn btn-danger btn-sm" data-delete="' + esc(v.id) + '"><i class="fas fa-trash"></i> Eliminar</button>' +
+                    '</div></div>' +
+                    '<div class="vehicle-editor" id="editor_' + esc(v.id) + '" style="display:none;"></div>' +
+                    '</div>';
             }).join('');
+            c.querySelectorAll('[data-edit]').forEach(function(b) {
+                b.addEventListener('click', function() { openVehicleEditor(b.getAttribute('data-edit')); });
+            });
             c.querySelectorAll('[data-delete]').forEach(function(b) {
                 b.addEventListener('click', function() {
                     var id = b.getAttribute('data-delete');
@@ -381,6 +397,52 @@
                     }
                 });
             });
+        }
+
+        // Editar nombre, tipo de batería y detalles; se usan en la estimación de carga
+        function openVehicleEditor(id) {
+            var v  = vehiclesById[id];
+            var el = document.getElementById('editor_' + id);
+            if (!v || !el) return;
+            if (el.style.display === 'block') { el.style.display = 'none'; return; }
+            var prefix = 'edit_' + id;
+            el.innerHTML =
+                '<div class="form-row">' +
+                    '<div class="form-group"><label>Nombre *</label><input type="text" id="' + prefix + '_alias" maxlength="40" value="' + esc(v.alias) + '"></div>' +
+                    '<div class="form-group"><label>Tipo de batería *</label><select id="' + prefix + '_tipo_bateria">' +
+                        Object.keys(App.BATTERY_TYPES).map(function(t) {
+                            return '<option value="' + esc(t) + '"' + (t === (v.tipo_bateria || 'Litio-ion') ? ' selected' : '') + '>' + esc(t) + '</option>';
+                        }).join('') +
+                    '</select></div>' +
+                '</div>' +
+                '<div class="vehicle-details-fields"></div>' +
+                '<div style="display:flex;gap:8px;margin-top:12px;">' +
+                    '<button type="button" class="btn btn-primary btn-sm" data-save><i class="fas fa-save"></i> Guardar</button>' +
+                    '<button type="button" class="btn btn-outline btn-sm" data-cancel>Cancelar</button>' +
+                '</div>';
+            bindDetailFields(el.querySelector('.vehicle-details-fields'), prefix, v, function() {});
+            el.style.display = 'block';
+            el.querySelector('[data-cancel]').addEventListener('click', function() { el.style.display = 'none'; });
+            el.querySelector('[data-save]').addEventListener('click', function() { saveVehicleDetails(id, prefix, this); });
+        }
+
+        function saveVehicleDetails(id, prefix, btn) {
+            var alias = document.getElementById(prefix + '_alias').value.trim();
+            if (!alias) { showAlert('El nombre del vehículo es obligatorio.', 'warning'); return; }
+            var details = readDetails(prefix);
+            var cambios = { alias: alias, tipo_bateria: document.getElementById(prefix + '_tipo_bateria').value };
+            // Los campos que se dejan vacíos se eliminan del documento
+            DETAIL_FIELDS.forEach(function(f) {
+                cambios[f.key] = f.key in details ? details[f.key] : firebase.firestore.FieldValue.delete();
+            });
+            btn.disabled = true;
+            App.updateVehicleAsync(id, cambios)
+                .then(function() {
+                    showAlert('Datos de "' + esc(alias) + '" guardados.', 'success');
+                    return loadVehicleDropdown();
+                })
+                .then(renderVehicleManager)
+                .catch(function(err) { showAlert('Error: ' + esc(err.message), 'warning'); btn.disabled = false; });
         }
 
         var preStation = App.getParam('station');
@@ -460,7 +522,7 @@
                     batteryCapacity: Math.round(est.capacidadUtil * 100) / 100,
                     currentCharge: cur, targetCharge: tar,
                     estimatedHours: est.horas, estimatedKwh: Math.round(est.kwhRed * 100) / 100,
-                    estimatePrecision: est.precision, alias_vehiculo: v.alias
+                    alias_vehiculo: v.alias
                 };
                 if (vehiculoId) r.id_vehiculo = vehiculoId;
                 return App.addReservationAsync(r);
@@ -495,18 +557,35 @@
                     return;
                 }
                 document.getElementById('resList').innerHTML = list.map(function(r) {
-                    var startMs  = Date.parse(r.date + 'T' + App.normalizeTime(r.startTime));
-                    var endMs    = Date.parse(r.date + 'T' + App.normalizeTime(r.endTime));
-                    var isActive = nowMs >= startMs && nowMs < endMs;
-                    var badge    = isActive ? '<span class="badge badge-charging" style="margin-left:8px;">EN CURSO (RELÉ ON)</span>' : '';
+                    var w        = App.reservationWindow(r);
+                    var isActive = w.charging;
+                    var badge    = isActive ? '<span class="badge badge-charging" style="margin-left:8px;">CARGANDO (RELÉ ON)</span>'
+                                 : r.confirmada ? '<span class="badge badge-available" style="margin-left:8px;">LLEGADA CONFIRMADA</span>'
+                                 : w.canConfirm ? '<span class="badge badge-reserved" style="margin-left:8px;">POR CONFIRMAR</span>' : '';
+                    var confirmBtn = w.canConfirm
+                        ? '<button class="btn btn-primary btn-sm" data-confirm-res="' + esc(r.id) + '"><i class="fas fa-plug"></i> Confirmar llegada</button>'
+                        : '';
 
                     return '<div class="reservation-item" style="' + (isActive ? 'border-color:var(--green);' : '') + '">' +
                         '<div class="res-info"><div class="res-station">E' + esc(r.stationId) + '</div>' +
                         '<div class="res-details"><h4>' + esc(r.vehicleBrand) + ' — Estación ' + esc(r.stationId) + badge + '</h4>' +
                         '<p><i class="fas fa-calendar"></i> ' + App.formatDate(r.date) + ' · <strong>' + esc(r.startTime) + ' - ' + esc(r.endTime) + '</strong>' +
                         ' · ' + esc(r.batteryCapacity) + ' kWh (' + esc(r.currentCharge) + '% → ' + esc(r.targetCharge) + '%)</p></div></div>' +
-                        '<button class="btn btn-danger btn-sm" data-cancel-res="' + esc(r.id) + '"><i class="fas fa-times"></i> ' + (isActive ? 'Detener' : 'Cancelar') + '</button></div>';
+                        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' + confirmBtn +
+                        '<button class="btn btn-danger btn-sm" data-cancel-res="' + esc(r.id) + '"><i class="fas fa-times"></i> ' + (isActive ? 'Detener' : 'Cancelar') + '</button></div></div>';
                 }).join('');
+
+                document.querySelectorAll('[data-confirm-res]').forEach(function(b) {
+                    b.addEventListener('click', function() {
+                        b.disabled = true;
+                        App.confirmReservationAsync(b.getAttribute('data-confirm-res'))
+                            .then(function() {
+                                showAlert('Llegada confirmada. La estación se enciende en tu horario.', 'success');
+                                renderReservations();
+                            })
+                            .catch(function(err) { showAlert('Error: ' + esc(err.message), 'warning'); b.disabled = false; });
+                    });
+                });
 
                 document.querySelectorAll('[data-cancel-res]').forEach(function(b) {
                     b.addEventListener('click', function() {
@@ -527,7 +606,8 @@
 
         window.addEventListener('simce:tick', function(e) {
             var now = e.detail.now;
-            var activeByStation = e.detail.activeByStation;
+            var activeByStation  = e.detail.activeByStation;
+            var waitingByStation = e.detail.waitingByStation || {};
             var states = e.detail.relayStates;
 
             document.getElementById('liveClock').textContent = formatHMS(now);
@@ -549,6 +629,9 @@
                     var s = pad2(diffSec % 60);
                     count.textContent = m > 0 ? m + 'm ' + s + 's' : diffSec + 's';
                     count.style.color = 'var(--green)';
+                } else if (waitingByStation[id]) {
+                    count.textContent = 'Esperando confirmación';
+                    count.style.color = 'var(--yellow)';
                 } else {
                     count.textContent = 'Disponible';
                     count.style.color = '';
@@ -558,6 +641,8 @@
 
         loadVehicleDropdown();
         renderReservations();
+        // Para que aparezca «Confirmar llegada» cuando se abre la ventana de confirmación
+        setInterval(renderReservations, 30000);
     });
     </script>
 </body>

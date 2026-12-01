@@ -87,6 +87,32 @@ const App = {
         return st;
     },
 
+    // Confirmación de llegada: el relé solo se enciende si el usuario confirma desde la
+    // app que ya está en la estación. Se puede confirmar desde CONFIRM_EARLY_MS antes
+    // del inicio hasta el fin (si llega tarde, carga el tiempo que queda). Si nunca
+    // confirma, la estación no se enciende y la reserva queda como "no_confirmada".
+    CONFIRM_EARLY_MS: 10 * 60 * 1000,
+
+    reservationWindow(r) {
+        var startMs = Date.parse(r.date + 'T' + this.normalizeTime(r.startTime));
+        var endMs   = Date.parse(r.date + 'T' + this.normalizeTime(r.endTime));
+        if (endMs < startMs) endMs += 24 * 60 * 60 * 1000;
+        var now = this.serverNow();
+        return {
+            startMs: startMs, endMs: endMs,
+            canConfirm: !r.confirmada && now >= startMs - this.CONFIRM_EARLY_MS && now < endMs,
+            charging:   !!r.confirmada && now >= startMs && now < endMs
+        };
+    },
+
+    confirmReservationAsync(id) {
+        var self = this;
+        return fbDb.collection('reservas').doc(id).update({
+            confirmada: true,
+            hora_confirmacion: firebase.firestore.FieldValue.serverTimestamp()
+        }).then(function() { return self.refreshReservationsCache(); });
+    },
+
     normalizeTime(t) {
         return (t && t.length === 5) ? t + ':00' : t;
     },
@@ -122,8 +148,10 @@ const App = {
     evaluateRelaySchedule() {
         var nowMs = this.serverNow();
         var nowDate = new Date(nowMs);
-        var activeByStation = { 1: null, 2: null, 3: null };
+        var activeByStation  = { 1: null, 2: null, 3: null };   // confirmadas y en horario
+        var waitingByStation = { 1: null, 2: null, 3: null };   // en horario, sin confirmar
         var expiredIds = [];
+        var expiredUnconfirmed = {};
         var expiredStations = {};
         var activeEnd = {};
 
@@ -137,6 +165,9 @@ const App = {
             if (nowMs >= endMs) {
                 expiredIds.push(r.id);
                 expiredStations[r.stationId] = true;
+                if (!r.confirmada) expiredUnconfirmed[r.id] = true;
+            } else if (nowMs >= startMs && nowMs < endMs && !r.confirmada) {
+                waitingByStation[r.stationId] = r;
             } else if (nowMs >= startMs && nowMs < endMs) {
                 activeByStation[r.stationId] = r;
                 activeEnd[r.stationId] = Math.max(activeEnd[r.stationId] || 0, endMs);
@@ -146,7 +177,8 @@ const App = {
         // Marcar como completadas en Firestore las reservas cuyo tiempo terminó
         if (expiredIds.length) {
             expiredIds.forEach(function(id) {
-                fbDb.collection('reservas').doc(id).update({ estado: 'completada' }).catch(function() {});
+                var estado = expiredUnconfirmed[id] ? 'no_confirmada' : 'completada';
+                fbDb.collection('reservas').doc(id).update({ estado: estado }).catch(function() {});
             });
             this.cachedReservations = this.cachedReservations.filter(function(r) {
                 return expiredIds.indexOf(r.id) === -1;
@@ -188,7 +220,7 @@ const App = {
         }
 
         window.dispatchEvent(new CustomEvent('simce:tick', {
-            detail: { now: nowDate, activeByStation: activeByStation, relayStates: targetState }
+            detail: { now: nowDate, activeByStation: activeByStation, waitingByStation: waitingByStation, relayStates: targetState }
         }));
     },
 
@@ -343,6 +375,7 @@ const App = {
         r.email_usuario  = user.email;
         r.nombre_usuario = user.displayName || user.email;
         r.estado         = 'pendiente';
+        r.confirmada     = false;
         r.fecha_creacion = firebase.firestore.FieldValue.serverTimestamp();
         return fbDb.collection('reservas').add(r).then(function(ref) {
             return self.refreshReservationsCache().then(function() { return ref; });

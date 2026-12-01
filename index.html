@@ -62,7 +62,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <script src="firebase-config.js"></script>
-    <script src="app.js?v=16"></script>
+    <script src="app.js?v=17"></script>
     <script>
     App.initUI('dashboard').then(function(ready) {
         if (!ready) return;
@@ -117,6 +117,14 @@
             '<div class="solar-item solar-co2"><i class="fas fa-leaf"></i><div class="solar-value">' + co2Avoided.toFixed(1) + ' <span class="pzem-unit">kg</span></div><div class="solar-label">CO₂ Evitado</div></div>' +
             '<div class="solar-item solar-pct"><i class="fas fa-percentage"></i><div class="solar-value">100<span class="pzem-unit">%</span></div><div class="solar-label">Energía Renovable</div></div>';
 
+        function upcomingBadge(r) {
+            var w = App.reservationWindow(r);
+            if (w.charging)    return '<span class="badge badge-charging">Cargando</span>';
+            if (r.confirmada)  return '<span class="badge badge-available">Confirmada</span>';
+            if (w.canConfirm)  return '<a class="btn btn-primary btn-sm" href="reservar.html"><i class="fas fa-plug"></i> Confirmar llegada</a>';
+            return '<span class="badge badge-reserved">Pendiente</span>';
+        }
+
         function loadUpcoming() {
             App.getReservationsAsync().then(function(reservations) {
                 renderStats(reservations.length);
@@ -126,7 +134,7 @@
                             '<div class="res-info"><div class="res-station">E' + r.stationId + '</div>' +
                             '<div class="res-details"><h4>' + r.vehicleBrand + ' — Estación ' + r.stationId + '</h4>' +
                             '<p><i class="fas fa-calendar"></i> ' + App.formatDate(r.date) + ' · ' + r.startTime + ' - ' + r.endTime + '</p></div></div>' +
-                            '<span class="badge badge-reserved">Pendiente</span></div>';
+                            upcomingBadge(r) + '</div>';
                     }).join('');
                 } else {
                     document.getElementById('upcomingRes').innerHTML = '<div class="empty-state"><i class="fas fa-calendar-check"></i><p>No hay reservaciones pendientes</p></div>';
