@@ -10,6 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css?v=3">
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 </head>
 <body>
     <div class="overlay"></div>
@@ -61,7 +62,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <script src="firebase-config.js"></script>
-    <script src="app.js?v=10"></script>
+    <script src="app.js?v=15"></script>
     <script>
     App.initUI('dashboard').then(function(ready) {
         if (!ready) return;
@@ -116,45 +117,49 @@
             '<div class="solar-item solar-co2"><i class="fas fa-leaf"></i><div class="solar-value">' + co2Avoided.toFixed(1) + ' <span class="pzem-unit">kg</span></div><div class="solar-label">CO₂ Evitado</div></div>' +
             '<div class="solar-item solar-pct"><i class="fas fa-percentage"></i><div class="solar-value">100<span class="pzem-unit">%</span></div><div class="solar-label">Energía Renovable</div></div>';
 
-        // Reservaciones desde Firestore
-        App.getReservationsAsync().then(function(reservations) {
-            renderStats(reservations.length);
-            if (reservations.length) {
-                document.getElementById('upcomingRes').innerHTML = reservations.map(function(r) {
-                    return '<div class="reservation-item">' +
-                        '<div class="res-info"><div class="res-station">E' + r.stationId + '</div>' +
-                        '<div class="res-details"><h4>' + r.vehicleBrand + ' — Estación ' + r.stationId + '</h4>' +
-                        '<p><i class="fas fa-calendar"></i> ' + App.formatDate(r.date) + ' · ' + r.startTime + ' - ' + r.endTime + '</p></div></div>' +
-                        '<span class="badge badge-reserved">Pendiente</span></div>';
-                }).join('');
-            } else {
-                document.getElementById('upcomingRes').innerHTML = '<div class="empty-state"><i class="fas fa-calendar-check"></i><p>No hay reservaciones pendientes</p></div>';
-            }
-        }).catch(function() {});
+        function loadUpcoming() {
+            App.getReservationsAsync().then(function(reservations) {
+                renderStats(reservations.length);
+                if (reservations.length) {
+                    document.getElementById('upcomingRes').innerHTML = reservations.map(function(r) {
+                        return '<div class="reservation-item">' +
+                            '<div class="res-info"><div class="res-station">E' + r.stationId + '</div>' +
+                            '<div class="res-details"><h4>' + r.vehicleBrand + ' — Estación ' + r.stationId + '</h4>' +
+                            '<p><i class="fas fa-calendar"></i> ' + App.formatDate(r.date) + ' · ' + r.startTime + ' - ' + r.endTime + '</p></div></div>' +
+                            '<span class="badge badge-reserved">Pendiente</span></div>';
+                    }).join('');
+                } else {
+                    document.getElementById('upcomingRes').innerHTML = '<div class="empty-state"><i class="fas fa-calendar-check"></i><p>No hay reservaciones pendientes</p></div>';
+                }
+            }).catch(function() {});
+        }
 
-        // Datos en tiempo real: Grafana/InfluxDB local, con ThingSpeak como respaldo
+        loadUpcoming();
+        window.addEventListener('simce:reservations-updated', loadUpcoming);
+
         var cards = document.querySelectorAll('.station-card');
         function fmt(x, digits) { return x === null || x === undefined ? '—' : x.toFixed(digits); }
         App.STATIONS.forEach(function(cfg, idx) {
-            App.fetchReading(cfg.id)
+            fetch(App.tsFeedUrl(cfg.id))
+                .then(function(r) { return r.json(); })
                 .then(function(d) {
                     var card = cards[idx];
                     if (!card) return;
                     var metrics = card.querySelectorAll('.metric-value');
                     if (metrics.length >= 4) {
-                        metrics[0].innerHTML = fmt(d.voltaje, 1)   + ' <span class="pzem-unit">V</span>';
-                        metrics[1].innerHTML = fmt(d.corriente, 3) + ' <span class="pzem-unit">A</span>';
-                        metrics[2].innerHTML = fmt(d.potencia, 1)  + ' <span class="pzem-unit">W</span>';
-                        metrics[3].innerHTML = fmt(d.energia, 3)   + ' <span class="pzem-unit">kWh</span>';
+                        metrics[0].innerHTML = fmt(parseFloat(d.field1), 1) + ' <span class="pzem-unit">V</span>';
+                        metrics[1].innerHTML = fmt(parseFloat(d.field2), 3) + ' <span class="pzem-unit">A</span>';
+                        metrics[2].innerHTML = fmt(parseFloat(d.field3), 1) + ' <span class="pzem-unit">W</span>';
+                        metrics[3].innerHTML = fmt(parseFloat(d.field4), 3) + ' <span class="pzem-unit">kWh</span>';
                     }
-                    var check = App.validateReading(cfg.id, d.time, d.entryId, d.source);
+                    var check = App.validateReading(cfg.id, d.created_at, d.entry_id);
                     var badge = card.querySelector('.badge');
                     if (!badge) return;
-                    badge.title = 'Fuente: ' + (d.source === 'grafana' ? 'Grafana (red local)' : 'ThingSpeak (respaldo)') + ' · ' + check.message;
+                    badge.title = check.message;
                     if (check.level !== 'ok') {
                         badge.className = 'badge badge-offline';
                         badge.textContent = 'SIN DATOS RECIENTES';
-                    } else if ((d.corriente || 0) > 0.5) {
+                    } else if ((parseFloat(d.field2) || 0) > 0.5) {
                         badge.className = 'badge badge-charging';
                         badge.textContent = 'CARGANDO';
                     } else {
