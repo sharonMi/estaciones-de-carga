@@ -16,6 +16,13 @@ const App = {
     mqttConnected: false,
     lastPublishedPayload: null,
     relayStates: { rele1: 0, rele2: 0, rele3: 0 },
+    // Estado real del broker (mensaje retenido). Hasta conocerlo no se publica,
+    // para no sobrescribir con ceros un relé encendido por otro usuario.
+    relayStateKnown: false,
+    // Relés que encendió ESTE navegador por una reserva del usuario
+    ownedRelays: {},
+    // Estaciones con una reserva vencida cuyo relé falta apagar
+    pendingOff: {},
     cachedReservations: [],
     reservationsLoaded: false,
     schedulerTimer: null,
@@ -38,19 +45,20 @@ const App = {
             self.mqttConnected = true;
             self.mqttClient.subscribe(self.MQTT_CONFIG.topicReles);
             self.lastPublishedPayload = null;
-            self.evaluateRelaySchedule();
+            // Si el broker no tiene mensaje retenido, se asume todo apagado tras 2 s
+            setTimeout(function() {
+                if (!self.relayStateKnown) { self.relayStateKnown = true; self.evaluateRelaySchedule(); }
+            }, 2000);
             window.dispatchEvent(new Event('simce:mqtt-update'));
         });
 
         this.mqttClient.on('message', function(topic, message) {
             if (topic === self.MQTT_CONFIG.topicReles) {
                 try {
-                    var data = JSON.parse(message.toString());
-                    self.relayStates = {
-                        rele1: data.rele1 ? 1 : 0,
-                        rele2: data.rele2 ? 1 : 0,
-                        rele3: data.rele3 ? 1 : 0
-                    };
+                    self.relayStates = self.parseRelayState(JSON.parse(message.toString()));
+                    var first = !self.relayStateKnown;
+                    self.relayStateKnown = true;
+                    if (first) self.evaluateRelaySchedule();
                     window.dispatchEvent(new Event('simce:mqtt-update'));
                 } catch (e) {
                     console.warn('JSON inválido en esp32/reles:', e);
@@ -60,8 +68,23 @@ const App = {
 
         this.mqttClient.on('close', function() {
             self.mqttConnected = false;
+            self.relayStateKnown = false;
             window.dispatchEvent(new Event('simce:mqtt-update'));
         });
+    },
+
+    // Mensaje del tópico: {"rele1":1,"rele2":0,"rele3":0,"fin1":<ms>}
+    // finN = hora (epoch ms, UTC) en que termina la reserva que encendió el relé N.
+    // Con ella cualquier navegador puede apagar un relé vencido aunque su dueño ya no
+    // tenga la página abierta. El ESP32 solo necesita leer releN.
+    parseRelayState(data) {
+        var st = {};
+        [1, 2, 3].forEach(function(id) { st['rele' + id] = data['rele' + id] ? 1 : 0; });
+        [1, 2, 3].forEach(function(id) {
+            var fin = Number(data['fin' + id]);
+            if (st['rele' + id] && fin > 0) st['fin' + id] = fin;
+        });
+        return st;
     },
 
     normalizeTime(t) {
@@ -101,6 +124,8 @@ const App = {
         var nowDate = new Date(nowMs);
         var activeByStation = { 1: null, 2: null, 3: null };
         var expiredIds = [];
+        var expiredStations = {};
+        var activeEnd = {};
 
         this.cachedReservations.forEach(function(r) {
             if (r.estado !== 'pendiente') return;
@@ -111,8 +136,10 @@ const App = {
 
             if (nowMs >= endMs) {
                 expiredIds.push(r.id);
+                expiredStations[r.stationId] = true;
             } else if (nowMs >= startMs && nowMs < endMs) {
                 activeByStation[r.stationId] = r;
+                activeEnd[r.stationId] = Math.max(activeEnd[r.stationId] || 0, endMs);
             }
         });
 
@@ -127,19 +154,37 @@ const App = {
             window.dispatchEvent(new Event('simce:reservations-updated'));
         }
 
-        // Construir el JSON único para los 3 relés
-        var targetState = {
-            rele1: activeByStation[1] ? 1 : 0,
-            rele2: activeByStation[2] ? 1 : 0,
-            rele3: activeByStation[3] ? 1 : 0
-        };
+        // Construir el JSON único para los 3 relés partiendo del estado actual del broker.
+        // Este navegador solo conoce las reservas de su usuario, así que solo cambia
+        // los relés de esas reservas: enciende al iniciar y apaga al terminar o cancelar.
+        // Los relés de otros usuarios se dejan como estén.
+        var self = this;
+        var current = this.relayStates;
+        var on = {}, fin = {}, owned = {};
+        Object.keys(expiredStations).forEach(function(id) { self.pendingOff[id] = true; });
+        [1, 2, 3].forEach(function(id) {
+            on[id]  = current['rele' + id] ? 1 : 0;
+            fin[id] = current['fin' + id];
+            if (activeByStation[id]) {
+                on[id] = 1; fin[id] = activeEnd[id]; owned[id] = true;
+            } else if (self.ownedRelays[id] || self.pendingOff[id] || (on[id] && fin[id] && nowMs >= fin[id])) {
+                on[id] = 0;
+            }
+        });
+        var targetState = this.parseRelayState({
+            rele1: on[1], rele2: on[2], rele3: on[3], fin1: fin[1], fin2: fin[2], fin3: fin[3]
+        });
         var payload = JSON.stringify(targetState);
 
-        // No publicar hasta haber cargado las reservas al menos una vez
-        if (this.reservationsLoaded && this.mqttClient && this.mqttClient.connected && payload !== this.lastPublishedPayload) {
-            this.mqttClient.publish(this.MQTT_CONFIG.topicReles, payload, { qos: 1, retain: true });
-            this.lastPublishedPayload = payload;
-            this.relayStates = targetState;
+        // No publicar hasta tener las reservas y el estado retenido del broker
+        if (this.reservationsLoaded && this.relayStateKnown && this.mqttClient && this.mqttClient.connected) {
+            if (payload !== JSON.stringify(this.relayStates) && payload !== this.lastPublishedPayload) {
+                this.mqttClient.publish(this.MQTT_CONFIG.topicReles, payload, { qos: 1, retain: true });
+                this.lastPublishedPayload = payload;
+                this.relayStates = targetState;
+            }
+            this.ownedRelays = owned;
+            this.pendingOff  = {};
         }
 
         window.dispatchEvent(new CustomEvent('simce:tick', {
@@ -306,15 +351,16 @@ const App = {
 
     getReservationsAsync() {
         var user = fbAuth.currentUser;
+        // Solo las pendientes: se consulta cada 15 s y así no se leen las ya terminadas
         return fbDb.collection('reservas')
             .where('id_usuario', '==', user.uid)
+            .where('estado', '==', 'pendiente')
             .get()
             .then(function(snapshot) {
                 var docs = snapshot.docs.map(function(doc) {
                     return Object.assign({ id: doc.id }, doc.data());
                 });
                 return docs
-                    .filter(function(r) { return r.estado === 'pendiente'; })
                     .sort(function(a, b) {
                         var ta = a.fecha_creacion ? a.fecha_creacion.seconds : 0;
                         var tb = b.fecha_creacion ? b.fecha_creacion.seconds : 0;

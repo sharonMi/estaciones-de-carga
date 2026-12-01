@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css?v=3">
-    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 </head>
 <body>
     <div class="overlay"></div>
@@ -212,7 +212,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <script src="firebase-config.js"></script>
-    <script src="app.js?v=15"></script>
+    <script src="app.js?v=16"></script>
     <script>
     var DETAIL_FIELDS = [
         { key: 'marca',             label: 'Marca / Modelo',              type: 'text',   attrs: 'maxlength="60" list="modelCatalog" placeholder="Ej: NIU NQi GT"' },
@@ -390,8 +390,11 @@
         var today = nowInit.getFullYear() + '-' + pad2(nowInit.getMonth() + 1) + '-' + pad2(nowInit.getDate());
         document.getElementById('date').value = today;
         document.getElementById('date').min   = today;
-        document.getElementById('startTime').value = formatHMS(new Date(nowInit.getTime() + 5000));
-        document.getElementById('endTime').value   = formatHMS(new Date(nowInit.getTime() + 25000));
+        // Por defecto: desde el siguiente minuto y durante 1 hora
+        var startInit = new Date(nowInit.getTime() + 60000);
+        startInit.setSeconds(0, 0);
+        document.getElementById('startTime').value = formatHMS(startInit);
+        document.getElementById('endTime').value   = formatHMS(new Date(startInit.getTime() + 3600000));
 
         ['currentCharge', 'targetCharge', 'chargerPower'].forEach(function(id) {
             document.getElementById(id).addEventListener('input', updateEstimate);
