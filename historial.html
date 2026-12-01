@@ -10,6 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css?v=3">
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 </head>
 <body>
     <div class="overlay"></div>
@@ -61,7 +62,7 @@
                         <input type="date" id="filterTo">
                     </div>
                     <div class="form-group">
-                        <label>&nbsp;</label>
+                        <label> </label>
                         <button class="btn btn-outline btn-sm" onclick="applyFilters()"><i class="fas fa-filter"></i> Filtrar</button>
                     </div>
                 </div>
@@ -91,7 +92,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <script src="firebase-config.js"></script>
-    <script src="app.js?v=10"></script>
+    <script src="app.js?v=15"></script>
     <script>
     var allReservations = [];
 
@@ -104,13 +105,18 @@
     App.initUI('historial').then(function(ready) {
         if (!ready) return;
 
-        App.getAllReservationsAsync().then(function(data) {
-            allReservations = data;
-            applyFilters();
-        }).catch(function(err) {
-            document.getElementById('histBody').innerHTML =
-                '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:40px;">Error al cargar datos: ' + err.message + '</td></tr>';
-        });
+        function refreshTable() {
+            App.getAllReservationsAsync().then(function(data) {
+                allReservations = data;
+                applyFilters();
+            }).catch(function(err) {
+                document.getElementById('histBody').innerHTML =
+                    '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:40px;">Error al cargar datos: ' + err.message + '</td></tr>';
+            });
+        }
+
+        refreshTable();
+        window.addEventListener('simce:reservations-updated', refreshTable);
 
         document.getElementById('filterStation').addEventListener('change', applyFilters);
         document.getElementById('filterFrom').addEventListener('change', applyFilters);

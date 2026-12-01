@@ -5,6 +5,148 @@ const App = {
         { id: 3, channel: '3407943', apiKey: 'SVABK6Q2I4RN2QX4' }
     ],
 
+    // ---------- Configuración HiveMQ Cloud (Tópico Único JSON) ----------
+    MQTT_CONFIG: {
+        url: 'wss://39fadc2abcaa4073814191b4fb25319e.s1.eu.hivemq.cloud:8884/mqtt',
+        user: 'eber_zavala',
+        pass: 'zavala_rasp',
+        topicReles: 'esp32/reles'
+    },
+    mqttClient: null,
+    mqttConnected: false,
+    lastPublishedPayload: null,
+    relayStates: { rele1: 0, rele2: 0, rele3: 0 },
+    cachedReservations: [],
+    reservationsLoaded: false,
+    schedulerTimer: null,
+
+    initMQTT() {
+        if (typeof mqtt === 'undefined' || this.mqttClient) return;
+
+        var self = this;
+        var clientId = 'simce_reles_' + Math.random().toString(16).substring(2, 8);
+
+        this.mqttClient = mqtt.connect(this.MQTT_CONFIG.url, {
+            clientId: clientId,
+            username: this.MQTT_CONFIG.user,
+            password: this.MQTT_CONFIG.pass,
+            clean: true,
+            reconnectPeriod: 3000
+        });
+
+        this.mqttClient.on('connect', function() {
+            self.mqttConnected = true;
+            self.mqttClient.subscribe(self.MQTT_CONFIG.topicReles);
+            self.lastPublishedPayload = null;
+            self.evaluateRelaySchedule();
+            window.dispatchEvent(new Event('simce:mqtt-update'));
+        });
+
+        this.mqttClient.on('message', function(topic, message) {
+            if (topic === self.MQTT_CONFIG.topicReles) {
+                try {
+                    var data = JSON.parse(message.toString());
+                    self.relayStates = {
+                        rele1: data.rele1 ? 1 : 0,
+                        rele2: data.rele2 ? 1 : 0,
+                        rele3: data.rele3 ? 1 : 0
+                    };
+                    window.dispatchEvent(new Event('simce:mqtt-update'));
+                } catch (e) {
+                    console.warn('JSON inválido en esp32/reles:', e);
+                }
+            }
+        });
+
+        this.mqttClient.on('close', function() {
+            self.mqttConnected = false;
+            window.dispatchEvent(new Event('simce:mqtt-update'));
+        });
+    },
+
+    normalizeTime(t) {
+        return (t && t.length === 5) ? t + ':00' : t;
+    },
+
+    startRelayScheduler() {
+        var self = this;
+        if (this.schedulerTimer) return;
+
+        // Cargar reservas activas/pendientes desde Firestore
+        this.refreshReservationsCache();
+        setInterval(function() { self.refreshReservationsCache(); }, 15000);
+
+        // Evaluar el reloj cada 500 ms
+        this.schedulerTimer = setInterval(function() {
+            self.evaluateRelaySchedule();
+        }, 500);
+    },
+
+    refreshReservationsCache() {
+        var self = this;
+        if (!fbAuth.currentUser) return Promise.resolve([]);
+        return this.getReservationsAsync().then(function(list) {
+            self.cachedReservations = list;
+            self.reservationsLoaded = true;
+            self.evaluateRelaySchedule();
+            return list;
+        }).catch(function(err) {
+            console.error('Error al cargar reservas:', err);
+            return self.cachedReservations;
+        });
+    },
+
+    evaluateRelaySchedule() {
+        var nowMs = this.serverNow();
+        var nowDate = new Date(nowMs);
+        var activeByStation = { 1: null, 2: null, 3: null };
+        var expiredIds = [];
+
+        this.cachedReservations.forEach(function(r) {
+            if (r.estado !== 'pendiente') return;
+            var startMs = Date.parse(r.date + 'T' + App.normalizeTime(r.startTime));
+            var endMs   = Date.parse(r.date + 'T' + App.normalizeTime(r.endTime));
+            // Reserva que cruza la medianoche: termina al día siguiente
+            if (endMs < startMs) endMs += 24 * 60 * 60 * 1000;
+
+            if (nowMs >= endMs) {
+                expiredIds.push(r.id);
+            } else if (nowMs >= startMs && nowMs < endMs) {
+                activeByStation[r.stationId] = r;
+            }
+        });
+
+        // Marcar como completadas en Firestore las reservas cuyo tiempo terminó
+        if (expiredIds.length) {
+            expiredIds.forEach(function(id) {
+                fbDb.collection('reservas').doc(id).update({ estado: 'completada' }).catch(function() {});
+            });
+            this.cachedReservations = this.cachedReservations.filter(function(r) {
+                return expiredIds.indexOf(r.id) === -1;
+            });
+            window.dispatchEvent(new Event('simce:reservations-updated'));
+        }
+
+        // Construir el JSON único para los 3 relés
+        var targetState = {
+            rele1: activeByStation[1] ? 1 : 0,
+            rele2: activeByStation[2] ? 1 : 0,
+            rele3: activeByStation[3] ? 1 : 0
+        };
+        var payload = JSON.stringify(targetState);
+
+        // No publicar hasta haber cargado las reservas al menos una vez
+        if (this.reservationsLoaded && this.mqttClient && this.mqttClient.connected && payload !== this.lastPublishedPayload) {
+            this.mqttClient.publish(this.MQTT_CONFIG.topicReles, payload, { qos: 1, retain: true });
+            this.lastPublishedPayload = payload;
+            this.relayStates = targetState;
+        }
+
+        window.dispatchEvent(new CustomEvent('simce:tick', {
+            detail: { now: nowDate, activeByStation: activeByStation, relayStates: targetState }
+        }));
+    },
+
     getStationConfig(stationId) {
         return this.STATIONS.find(function(s) { return s.id === stationId; });
     },
@@ -21,11 +163,6 @@ const App = {
             '&type=line&xaxis=Tiempo&yaxis=' + encodeURIComponent(yaxis) + '&api_key=' + cfg.apiKey;
     },
 
-    // ---------- Grafana (gráficas incrustadas, con respaldo en ThingSpeak) ----------
-    // `stations[n].uid` y `slug` salen de la URL del dashboard: /d/<uid>/<slug>.
-    // `panels` relaciona el campo de ThingSpeak (field) con el panelId de Grafana.
-    // Una gráfica sin panel en Grafana (voltaje y frecuencia, por ahora) se queda en ThingSpeak.
-    // Para añadirla después, agrega su panelId aquí (p. ej. 1: 5) y listo.
     GRAFANA: {
         baseUrl: 'https://pi.tail300962.ts.net',
         orgId: 1,
@@ -55,9 +192,6 @@ const App = {
             '&from=' + encodeURIComponent(g.from) + '&to=' + encodeURIComponent(g.to);
     },
 
-    // Comprueba si el servidor de Grafana responde desde ESTE navegador (en una red Tailscale
-    // solo responde a equipos de la tailnet). Con no-cors la respuesta es opaca, pero basta para
-    // saber si hubo conexión; un fallo de red o el tiempo agotado cuentan como "no disponible".
     probeGrafana() {
         var self = this;
         var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -68,7 +202,6 @@ const App = {
             .then(function(ok) { if (timer) clearTimeout(timer); return ok; });
     },
 
-    // Elige la fuente de la gráfica: Grafana si responde y está configurada; si no, ThingSpeak.
     chartSource(stationId, field) {
         return (this.grafanaAvailable && this.grafanaConfigured(stationId, field)) ? 'grafana' : 'thingspeak';
     },
@@ -96,7 +229,6 @@ const App = {
                 }
 
                 var displayName = user.displayName || user.email;
-
                 var userEl = document.querySelector('.user-info strong');
                 if (userEl) userEl.textContent = displayName;
 
@@ -133,6 +265,8 @@ const App = {
                 }
 
                 self.initMockData();
+                self.initMQTT();
+                self.startRelayScheduler();
                 resolve(true);
             });
         });
@@ -148,13 +282,7 @@ const App = {
         }
         if (!localStorage.getItem('ev_history')) {
             localStorage.setItem('ev_history', JSON.stringify([
-                { id: 'h1', stationId: 1, date: '2026-09-16', startTime: '08:00', endTime: '09:30', vehicleBrand: 'NIU NQi GT',        energyConsumed: 2.1, user: 'juan.p',   peakPower: 1450 },
-                { id: 'h2', stationId: 2, date: '2026-09-16', startTime: '10:00', endTime: '11:00', vehicleBrand: 'Xiaomi Pro 2',       energyConsumed: 0.4, user: 'maria.g',  peakPower: 490  },
-                { id: 'h3', stationId: 3, date: '2026-09-15', startTime: '14:00', endTime: '15:00', vehicleBrand: 'Segway Ninebot Max', energyConsumed: 0.5, user: 'pedro.s',  peakPower: 500  },
-                { id: 'h4', stationId: 1, date: '2026-09-15', startTime: '07:00', endTime: '09:00', vehicleBrand: 'Italika Voltium',    energyConsumed: 2.3, user: 'lucia.m',  peakPower: 1400 },
-                { id: 'h5', stationId: 3, date: '2026-09-14', startTime: '16:00', endTime: '18:00', vehicleBrand: 'Super Soco TC',      energyConsumed: 2.8, user: 'carlos.m', peakPower: 1500 },
-                { id: 'h6', stationId: 2, date: '2026-09-13', startTime: '09:00', endTime: '10:00', vehicleBrand: 'Dualtron Thunder',   energyConsumed: 0.6, user: 'ana.r',    peakPower: 520  },
-                { id: 'h7', stationId: 3, date: '2026-09-13', startTime: '11:00', endTime: '12:30', vehicleBrand: 'Vespa Elettrica',    energyConsumed: 3.2, user: 'juan.p',   peakPower: 1480 }
+                { id: 'h1', stationId: 1, date: '2026-09-16', startTime: '08:00', endTime: '09:30', vehicleBrand: 'NIU NQi GT', energyConsumed: 2.1, user: 'juan.p', peakPower: 1450 }
             ]));
         }
     },
@@ -163,15 +291,17 @@ const App = {
     getHistory()  { return JSON.parse(localStorage.getItem('ev_history')  || '[]'); },
 
     // --- Firestore: Reservaciones ---
-
     addReservationAsync(r) {
+        var self = this;
         var user = fbAuth.currentUser;
         r.id_usuario     = user.uid;
         r.email_usuario  = user.email;
         r.nombre_usuario = user.displayName || user.email;
         r.estado         = 'pendiente';
         r.fecha_creacion = firebase.firestore.FieldValue.serverTimestamp();
-        return fbDb.collection('reservas').add(r);
+        return fbDb.collection('reservas').add(r).then(function(ref) {
+            return self.refreshReservationsCache().then(function() { return ref; });
+        });
     },
 
     getReservationsAsync() {
@@ -194,7 +324,10 @@ const App = {
     },
 
     cancelReservationAsync(id) {
-        return fbDb.collection('reservas').doc(id).update({ estado: 'cancelada' });
+        var self = this;
+        return fbDb.collection('reservas').doc(id).update({ estado: 'cancelada' }).then(function() {
+            return self.refreshReservationsCache();
+        });
     },
 
     getAllReservationsAsync() {
@@ -214,7 +347,6 @@ const App = {
     },
 
     // --- Firestore: Vehículos ---
-
     addVehicleAsync(v) {
         var user = fbAuth.currentUser;
         v.id_usuario     = user.uid;
@@ -234,12 +366,12 @@ const App = {
             });
     },
 
-    // Agrega o corrige detalles opcionales de un vehículo ya registrado
     updateVehicleAsync(vehiculoId, cambios) {
         return fbDb.collection('vehiculos').doc(vehiculoId).update(cambios);
     },
 
     deleteVehicleAsync(vehiculoId) {
+        var self = this;
         var user = fbAuth.currentUser;
         return fbDb.collection('reservas')
             .where('id_usuario', '==', user.uid)
@@ -249,26 +381,23 @@ const App = {
                 var batch = fbDb.batch();
                 snapshot.docs.forEach(function(doc) { batch.delete(doc.ref); });
                 batch.delete(fbDb.collection('vehiculos').doc(vehiculoId));
-                return batch.commit();
+                return batch.commit().then(function() {
+                    return self.refreshReservationsCache();
+                });
             });
     },
 
     // --- Sincronización temporal ---
-
-    // Tolerancias (ms) para validar las marcas de tiempo de ThingSpeak
     TIME_RULES: {
-        maxFutureSkew: 2 * 60 * 1000,   // una lectura no puede venir más de 2 min "del futuro"
-        maxAge:        5 * 60 * 1000,   // más de 5 min sin datos = lectura desactualizada
-        maxClockSkew:  30 * 1000        // desfase aceptable entre el navegador y el servidor
+        maxFutureSkew: 2 * 60 * 1000,
+        maxAge:        5 * 60 * 1000,
+        maxClockSkew:  30 * 1000
     },
-
-    clockOffset: 0,          // hora_servidor - hora_navegador (ms)
-    clockRtt:    null,       // ida y vuelta de la sincronización con Firestore (ms)
+    clockOffset: 0,
+    clockRtt:    null,
     clockSynced: false,
-    lastReadings: {},        // stationId -> { entryId, time }
+    lastReadings: {},
 
-    // Calcula el desfase del reloj local contra la hora del servidor de Firestore
-    // (mismo principio que NTP: se compensa la mitad del tiempo de ida y vuelta).
     syncServerClock() {
         var self = this;
         var user = fbAuth.currentUser;
@@ -290,17 +419,12 @@ const App = {
         return Date.now() + this.clockOffset;
     },
 
-    // Compara la marca de tiempo de una lectura con la hora del servidor y con
-    // la lectura anterior de la misma estación. Devuelve { level, message, age }.
     validateReading(stationId, createdAt, entryId) {
         var rules = this.TIME_RULES;
         var time  = Date.parse(createdAt);
         var prev  = this.lastReadings[stationId];
 
-        if (isNaN(time)) {
-            return { level: 'error', message: 'Marca de tiempo inválida' };
-        }
-
+        if (isNaN(time)) return { level: 'error', message: 'Marca de tiempo inválida' };
         var age = this.serverNow() - time;
         var result;
 
@@ -318,26 +442,16 @@ const App = {
             result = { level: 'ok', message: 'Sincronizado (hace ' + this.formatAge(age) + ')' };
         }
 
-        // Lectura que la página no había visto antes (sirve para medir la latencia solo una vez)
         result.isNew = !prev || entryId !== prev.entryId;
-        if (result.level !== 'error') {
-            this.lastReadings[stationId] = { entryId: entryId, time: time };
-        }
+        if (result.level !== 'error') this.lastReadings[stationId] = { entryId: entryId, time: time };
         result.age = age;
         return result;
     },
 
-    // --- Métricas de funcionamiento (colección "metricas" en Firestore) ---
-    //
-    // Latencia extremo a extremo de cada lectura nueva:
-    //   T0 = hora de la medición (created_at / time de la fuente, UTC)
-    //   T3 = momento en que la página terminó de mostrarla, con la hora corregida del servidor
-    //   latencia = T3 − T0
-    // Se guarda un resumen por estación cada 5 minutos (y al cerrar u ocultar la página).
-
-    METRICS_FLUSH_MS:   5 * 60 * 1000,
+    // --- Métricas ---
+    METRICS_FLUSH_MS: 5 * 60 * 1000,
     METRICS_MAX_SAMPLES: 300,
-    metrics:      {},     // estación -> acumulado del periodo actual
+    metrics: {},
     metricsStart: null,
 
     metricsBucket(stationId) {
@@ -350,7 +464,6 @@ const App = {
         return this.metrics[stationId];
     },
 
-    // Se llama cada vez que la página consulta una estación y ya mostró el resultado
     recordReading(stationId, reading, check) {
         var b = this.metricsBucket(stationId);
         if (this.metricsStart === null) this.metricsStart = this.serverNow();
@@ -394,40 +507,30 @@ const App = {
         ids.forEach(function(id) {
             var b = self.metrics[id];
             batch.set(fbDb.collection('metricas').doc(), {
-                id_usuario:           user.uid,
-                pagina:               pagina,
-                estacion:             parseInt(id, 10),
-                fuentes:              b.fuentes,
-                consultas:            b.total,
-                lecturas_nuevas:      b.nuevas,
-                lecturas_invalidas:   b.invalidas,
-                sin_datos_recientes:  b.sinDatosRecientes,
-                errores_consulta:     b.errores,
-                latencia_ms:          b.latencias,
-                latencia_p50_ms:      self.percentile(b.latencias, 50),
-                latencia_p95_ms:      self.percentile(b.latencias, 95),
-                consulta_ms:          b.consultas,
-                consulta_p95_ms:      self.percentile(b.consultas, 95),
-                desfase_reloj_ms:     self.clockSynced ? Math.round(self.clockOffset) : null,
-                rtt_reloj_ms:         self.clockRtt,
-                zona_horaria:         tz,
-                utc_offset_min:       -new Date().getTimezoneOffset(),
-                inicio_periodo:       new Date(inicio),
-                fin_periodo_cliente:  new Date(fin),     // comparar con fecha_registro valida la corrección del reloj
-                fecha_registro:       firebase.firestore.FieldValue.serverTimestamp()
+                id_usuario: user.uid, pagina: pagina, estacion: parseInt(id, 10),
+                fuentes: b.fuentes, consultas: b.total, lecturas_nuevas: b.nuevas,
+                lecturas_invalidas: b.invalidas, sin_datos_recientes: b.sinDatosRecientes,
+                errores_consulta: b.errores, latencia_ms: b.latencias,
+                latencia_p50_ms: self.percentile(b.latencias, 50),
+                latencia_p95_ms: self.percentile(b.latencias, 95),
+                consulta_ms: b.consultas, consulta_p95_ms: self.percentile(b.consultas, 95),
+                desfase_reloj_ms: self.clockSynced ? Math.round(self.clockOffset) : null,
+                rtt_reloj_ms: self.clockRtt, zona_horaria: tz,
+                utc_offset_min: -new Date().getTimezoneOffset(),
+                inicio_periodo: new Date(inicio), fin_periodo_cliente: new Date(fin),
+                fecha_registro: firebase.firestore.FieldValue.serverTimestamp()
             });
         });
 
-        this.metrics      = {};
+        this.metrics = {};
         this.metricsStart = null;
         return batch.commit().then(function() { return ids.length; });
     },
 
-    // Guarda las métricas periódicamente y al ocultar o cerrar la página
     startMetrics(pagina) {
-        var self  = this;
+        var self = this;
         var flush = function() {
-            self.flushMetrics(pagina).catch(function(err) { console.error('No se pudieron guardar las métricas:', err); });
+            self.flushMetrics(pagina).catch(function(err) { console.error('Error métricas:', err); });
         };
         setInterval(flush, this.METRICS_FLUSH_MS);
         document.addEventListener('visibilitychange', function() {
@@ -444,50 +547,31 @@ const App = {
     },
 
     // --- Estimación de carga ---
-
-    // Comportamiento típico por química de batería:
-    //  eficiencia  -> energía que llega a la batería / energía tomada de la red
-    //  cvDesde     -> % a partir del cual el cargador reduce la corriente (fase CV)
-    //  cvFactor    -> cuánto más lenta es la carga en la fase CV
-    //  degradacion -> pérdida de capacidad por año de uso
     BATTERY_TYPES: {
         'Litio-ion':    { eficiencia: 0.90, cvDesde: 80, cvFactor: 2.0, degradacion: 0.03 },
         'LiFePO4':      { eficiencia: 0.92, cvDesde: 90, cvFactor: 2.0, degradacion: 0.015 },
         'Plomo-ácido':  { eficiencia: 0.80, cvDesde: 70, cvFactor: 2.5, degradacion: 0.08 }
     },
-
-    // Valores de referencia cuando el usuario aún no captura los detalles
     VEHICLE_DEFAULTS: {
         'Motocicleta':     { capacidad_kwh: 2.0, cargador_kw: 0.8 },
         'Patín eléctrico': { capacidad_kwh: 0.5, cargador_kw: 0.1 }
     },
-
-    // Capacidades de referencia de modelos comunes (se pueden ajustar a mano)
     MODEL_CATALOG: {
-        'NIU NQi GT':             2.1,
-        'Super Soco TC':          1.56,
-        'Xiaomi Pro 2':           0.474,
-        'Segway Ninebot Max G30': 0.551
+        'NIU NQi GT': 2.1, 'Super Soco TC': 1.56,
+        'Xiaomi Pro 2': 0.474, 'Segway Ninebot Max G30': 0.551
     },
 
-    // Capacidad nominal declarada por el usuario: kWh directo, o voltaje × Ah
     vehicleCapacity(v) {
         if (v.capacidad_bateria > 0) return v.capacidad_bateria;
         if (v.voltaje > 0 && v.amperaje_hora > 0) return v.voltaje * v.amperaje_hora / 1000;
         return null;
     },
 
-    // Estima tiempo y energía de carga usando todo lo que se sepa del vehículo.
-    // Cada dato faltante se sustituye por un valor de referencia y se reporta en `supuestos`.
     estimateCharge(v, currentPct, targetPct, stationKw) {
         var defaults  = this.VEHICLE_DEFAULTS[v.tipo] || this.VEHICLE_DEFAULTS['Motocicleta'];
         var supuestos = [];
-
         var quimica = this.BATTERY_TYPES[v.tipo_bateria];
-        if (!quimica) {
-            quimica = this.BATTERY_TYPES['Litio-ion'];
-            supuestos.push('batería de litio-ion');
-        }
+        if (!quimica) { quimica = this.BATTERY_TYPES['Litio-ion']; supuestos.push('batería de litio-ion'); }
 
         var capacidad = this.vehicleCapacity(v);
         if (!capacidad) {
@@ -498,18 +582,13 @@ const App = {
         var salud = 1;
         if (this.hasValue(v.antiguedad_anios)) {
             salud = Math.max(0.6, 1 - quimica.degradacion * v.antiguedad_anios);
-        } else {
-            supuestos.push('batería nueva');
-        }
+        } else { supuestos.push('batería nueva'); }
 
         var cargador = v.cargador_kw;
-        if (!(cargador > 0)) {
-            cargador = defaults.cargador_kw;
-            supuestos.push('cargador de ' + cargador + ' kW');
-        }
+        if (!(cargador > 0)) { cargador = defaults.cargador_kw; supuestos.push('cargador de ' + cargador + ' kW'); }
         var potencia = Math.min(stationKw || cargador, cargador);
 
-        var util   = capacidad * salud;                          // kWh realmente almacenables
+        var util   = capacidad * salud;
         var desde  = Math.min(currentPct, targetPct);
         var corte  = Math.max(desde, Math.min(targetPct, quimica.cvDesde));
         var kwhCC  = util * (corte - desde) / 100;
@@ -518,17 +597,13 @@ const App = {
 
         var conocidos = 4 - supuestos.length;
         return {
-            horas:         Math.round(horas * 10) / 10,
-            kwhBateria:    kwhCC + kwhCV,
-            kwhRed:        (kwhCC + kwhCV) / quimica.eficiencia,
-            potencia:      potencia,
-            capacidadUtil: util,
-            supuestos:     supuestos,
-            precision:     conocidos >= 4 ? 'alta' : conocidos >= 2 ? 'media' : 'baja'
+            horas: Math.round(horas * 10) / 10, kwhBateria: kwhCC + kwhCV,
+            kwhRed: (kwhCC + kwhCV) / quimica.eficiencia, potencia: potencia,
+            capacidadUtil: util, supuestos: supuestos,
+            precision: conocidos >= 4 ? 'alta' : conocidos >= 2 ? 'media' : 'baja'
         };
     },
 
-    // Datos opcionales que todavía faltan en un vehículo guardado
     missingDetails(v) {
         var faltan = [];
         if (!v.marca) faltan.push('marca/modelo');
@@ -538,28 +613,21 @@ const App = {
         return faltan;
     },
 
-    // --- Utilidades ---
-
-    hasValue(x) {
-        return x !== undefined && x !== null && x !== '' && !isNaN(x);
-    },
-
+    hasValue(x) { return x !== undefined && x !== null && x !== '' && !isNaN(x); },
     escapeHtml(s) {
+        var map = { '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": '#39' };
         return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function(c) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+            return '&' + map[c] + ';';
         });
     },
-
     calculateChargeTime(capacity, currentPct, targetPct, power) {
         power = power || 1.5;
         const kwh = capacity * (targetPct - currentPct) / 100;
         return Math.round(kwh / power * 10) / 10;
     },
-
     formatDate(d) {
         return new Date(d + 'T12:00:00').toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' });
     },
-
     getParam(name) {
         return new URLSearchParams(window.location.search).get(name);
     }

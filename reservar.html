@@ -10,6 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css?v=3">
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 </head>
 <body>
     <div class="overlay"></div>
@@ -37,10 +38,34 @@
             <header class="topbar">
                 <button class="menu-toggle"><i class="fas fa-bars"></i></button>
                 <h1>Reservar Estación</h1>
-                <div class="topbar-right"><span class="date-display"></span></div>
+                <div class="topbar-right" style="display:flex;align-items:center;gap:12px;">
+                    <span id="liveClock" style="font-family:monospace;font-weight:600;">--:--:--</span>
+                    <span id="mqttStatusBadge" class="badge badge-offline">HiveMQ Offline</span>
+                    <span class="date-display"></span>
+                </div>
             </header>
             <div class="content">
                 <div id="alertBox"></div>
+
+                <!-- Monitor en tiempo real del tópico único esp32/reles -->
+                <div class="stats-grid" style="margin-bottom:20px;">
+                    <div class="stat-card" id="relayCard1">
+                        <div class="stat-header"><span class="stat-label">Estación 1 (Relé 1)</span><span class="badge badge-offline" id="relayBadge1">OFF</span></div>
+                        <div class="stat-value" id="relayCount1" style="font-size:1.1rem;">Disponible</div>
+                    </div>
+                    <div class="stat-card" id="relayCard2">
+                        <div class="stat-header"><span class="stat-label">Estación 2 (Relé 2)</span><span class="badge badge-offline" id="relayBadge2">OFF</span></div>
+                        <div class="stat-value" id="relayCount2" style="font-size:1.1rem;">Disponible</div>
+                    </div>
+                    <div class="stat-card" id="relayCard3">
+                        <div class="stat-header"><span class="stat-label">Estación 3 (Relé 3)</span><span class="badge badge-offline" id="relayBadge3">OFF</span></div>
+                        <div class="stat-value" id="relayCount3" style="font-size:1.1rem;">Disponible</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-header"><span class="stat-label">Tópico JSON</span><i class="fas fa-broadcast-tower icon-blue"></i></div>
+                        <div id="jsonPreview" style="font-family:monospace;font-size:0.78rem;margin-top:8px;word-break:break-all;">{"rele1":0,"rele2":0,"rele3":0}</div>
+                    </div>
+                </div>
 
                 <div class="reservation-form">
                     <h2 class="section-title"><i class="fas fa-calendar-plus"></i> Nueva Reservación</h2>
@@ -50,9 +75,9 @@
                                 <label for="station">Estación</label>
                                 <select id="station" required>
                                     <option value="">Selecciona estación</option>
-                                    <option value="1">Estación 1</option>
-                                    <option value="2">Estación 2</option>
-                                    <option value="3">Estación 3</option>
+                                    <option value="1">Estación 1 (Relé 1)</option>
+                                    <option value="2">Estación 2 (Relé 2)</option>
+                                    <option value="3">Estación 3 (Relé 3)</option>
                                 </select>
                             </div>
                             <div class="form-group">
@@ -62,18 +87,17 @@
                         </div>
                         <div class="form-row">
                             <div class="form-group">
-                                <label for="startTime">Hora de inicio</label>
-                                <input type="time" id="startTime" required>
+                                <label for="startTime">Hora de inicio (HH:MM:SS)</label>
+                                <input type="time" id="startTime" step="1" required>
                             </div>
                             <div class="form-group">
-                                <label for="endTime">Hora de fin</label>
-                                <input type="time" id="endTime" required>
+                                <label for="endTime">Hora de fin (HH:MM:SS)</label>
+                                <input type="time" id="endTime" step="1" required>
                             </div>
                         </div>
 
                         <hr class="form-divider">
 
-                        <!-- ── Selector de vehículo integrado ── -->
                         <div class="form-group" style="margin-bottom:10px;">
                             <label>Vehículo</label>
                             <div style="display:flex;gap:8px;margin-top:6px;">
@@ -82,7 +106,6 @@
                             </div>
                         </div>
 
-                        <!-- Panel: vehículo guardado -->
                         <div id="panelRegistrado" style="margin-bottom:14px;">
                             <div class="form-row">
                                 <div class="form-group">
@@ -95,9 +118,8 @@
                             <div id="vehicleInfoBanner"></div>
                         </div>
 
-                        <!-- Panel: nuevo vehículo -->
                         <div id="panelNuevo" style="display:none;margin-bottom:14px;">
-                            <p class="form-hint">Solo los campos marcados con * son obligatorios. Los detalles se pueden agregar después desde "Gestionar mis vehículos".</p>
+                            <p class="form-hint">Solo los campos marcados con * son obligatorios.</p>
                             <div class="form-row">
                                 <div class="form-group">
                                     <label for="vehicleType">Tipo de vehículo *</label>
@@ -142,7 +164,6 @@
                             <div class="form-group">
                                 <label for="currentCharge">Estado actual estimado de la batería (%) *</label>
                                 <input type="number" id="currentCharge" min="0" max="100" step="1" placeholder="Ej: 20" required>
-                                <small class="form-hint">Si no sabes el valor exacto, usa las barras del tablero: 2 de 5 barras ≈ 40 %.</small>
                             </div>
                             <div class="form-group">
                                 <label for="targetCharge">Carga objetivo (%)</label>
@@ -175,7 +196,6 @@
                     <div id="resList"></div>
                 </div>
 
-                <!-- ── Gestionar vehículos ── -->
                 <div style="margin-top:24px;">
                     <button type="button" class="btn btn-outline btn-sm" id="toggleManagerBtn">
                         <i class="fas fa-cog"></i> Gestionar mis vehículos ▾
@@ -192,9 +212,8 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <script src="firebase-config.js"></script>
-    <script src="app.js?v=10"></script>
+    <script src="app.js?v=15"></script>
     <script>
-    // Campos opcionales del vehículo. Se reutilizan en el registro y en la edición.
     var DETAIL_FIELDS = [
         { key: 'marca',             label: 'Marca / Modelo',              type: 'text',   attrs: 'maxlength="60" list="modelCatalog" placeholder="Ej: NIU NQi GT"' },
         { key: 'capacidad_bateria', label: 'Capacidad de batería (kWh)',  type: 'number', attrs: 'min="0.05" max="20" step="0.01" placeholder="Ej: 2.1"' },
@@ -215,10 +234,9 @@
                     ' value="' + App.escapeHtml(val) + '"></div>';
             }).join('') + '</div>';
         }
-        return rows + '<small class="form-hint">Si no conoces los kWh, captura voltaje y Ah: se calcula V × Ah / 1000.</small>';
+        return rows;
     }
 
-    // Lee los campos opcionales: devuelve solo los que tienen valor
     function readDetails(prefix) {
         var out = {};
         DETAIL_FIELDS.forEach(function(f) {
@@ -232,12 +250,16 @@
     App.initUI('reservar').then(function(ready) {
         if (!ready) return;
 
+        App.syncServerClock().catch(function() {});
+
         var esc = App.escapeHtml;
         var selectedVehicle = null;
         var vehiclesById = {};
         var activeTab = 'registrado';
 
-        // Catálogo de modelos para autocompletar la marca y sugerir la capacidad
+        function pad2(n) { return String(n).padStart(2, '0'); }
+        function formatHMS(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
+
         var catalog = document.createElement('datalist');
         catalog.id = 'modelCatalog';
         catalog.innerHTML = Object.keys(App.MODEL_CATALOG).map(function(m) { return '<option value="' + esc(m) + '">'; }).join('');
@@ -256,8 +278,6 @@
 
         bindDetailFields(document.querySelector('#newDetails .vehicle-details-fields'), 'new', null, updateEstimate);
 
-        // ── Tabs de vehículo ──────────────────────────────────
-
         function switchVehicleTab(tab) {
             activeTab = tab;
             var isReg = tab === 'registrado';
@@ -274,7 +294,6 @@
             document.getElementById(id).addEventListener('change', updateEstimate);
         });
 
-        // Vehículo con el que se calcula la estimación según la pestaña activa
         function currentVehicle() {
             if (activeTab === 'registrado') return selectedVehicle;
             var v = readDetails('new');
@@ -289,8 +308,6 @@
             return [v.tipo, v.tipo_bateria, v.marca, cap ? (Math.round(cap * 100) / 100) + ' kWh' : null]
                 .filter(Boolean).map(esc).join(' · ');
         }
-
-        // ── Dropdown de vehículos registrados ─────────────────
 
         function loadVehicleDropdown() {
             return App.getVehiclesAsync().then(function(vehicles) {
@@ -315,25 +332,9 @@
         function selectVehicle(id) {
             selectedVehicle = id ? vehiclesById[id] : null;
             var banner = document.getElementById('vehicleInfoBanner');
-            if (!selectedVehicle) {
-                banner.innerHTML = '';
-                updateEstimate();
-                return;
-            }
-            var faltan = App.missingDetails(selectedVehicle);
-            banner.innerHTML =
-                '<div class="alert alert-info" style="padding:8px 12px;margin:8px 0 0;font-size:0.875rem;">' +
-                '<i class="fas fa-info-circle"></i> ' + vehicleSummary(selectedVehicle) +
-                (faltan.length
-                    ? '<br><small>Faltan: ' + faltan.join(', ') + '. <a href="#" id="completeDetailsLink">Completar detalles</a> para una estimación más precisa.</small>'
-                    : '') +
-                '</div>';
-            var link = document.getElementById('completeDetailsLink');
-            if (link) link.addEventListener('click', function(e) {
-                e.preventDefault();
-                openManager();
-                openVehicleEditor(selectedVehicle.id);
-            });
+            if (!selectedVehicle) { banner.innerHTML = ''; updateEstimate(); return; }
+            banner.innerHTML = '<div class="alert alert-info" style="padding:8px 12px;margin:8px 0 0;font-size:0.875rem;">' +
+                '<i class="fas fa-info-circle"></i> ' + vehicleSummary(selectedVehicle) + '</div>';
             if (selectedVehicle.carga_estimada !== undefined && !document.getElementById('currentCharge').value) {
                 document.getElementById('currentCharge').value = selectedVehicle.carga_estimada;
             }
@@ -342,20 +343,14 @@
 
         document.getElementById('vehicleSelect').addEventListener('change', function() { selectVehicle(this.value); });
 
-        // ── Gestionar vehículos (collapsible) ─────────────────
-
-        function openManager() {
-            var panel = document.getElementById('vehicleManagerPanel');
-            panel.style.display = 'block';
-            document.getElementById('toggleManagerBtn').innerHTML = '<i class="fas fa-cog"></i> Gestionar mis vehículos ▴';
-            renderVehicleManager();
-            panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-
         document.getElementById('toggleManagerBtn').addEventListener('click', function() {
             var panel = document.getElementById('vehicleManagerPanel');
             if (panel.style.display === 'none') {
-                loadVehicleDropdown().then(openManager);
+                loadVehicleDropdown().then(function() {
+                    panel.style.display = 'block';
+                    renderVehicleManager();
+                });
+                this.innerHTML = '<i class="fas fa-cog"></i> Gestionar mis vehículos ▴';
             } else {
                 panel.style.display = 'none';
                 this.innerHTML = '<i class="fas fa-cog"></i> Gestionar mis vehículos ▾';
@@ -366,105 +361,37 @@
             var c = document.getElementById('vehiculosList');
             var vehicles = Object.keys(vehiclesById).map(function(id) { return vehiclesById[id]; });
             if (!vehicles.length) {
-                c.innerHTML = '<p style="color:var(--text-muted,#64748b);padding:8px 0;">No tienes vehículos registrados.</p>';
+                c.innerHTML = '<p style="color:var(--text-muted);padding:8px 0;">No tienes vehículos registrados.</p>';
                 return;
             }
             c.innerHTML = vehicles.map(function(v) {
-                var faltan = App.missingDetails(v);
-                return '<div class="vehicle-card">' +
-                    '<div class="reservation-item" style="margin-bottom:0;">' +
-                        '<div class="res-info">' +
-                            '<div class="res-station" style="font-size:1rem;"><i class="fas ' + (v.tipo === 'Patín eléctrico' ? 'fa-bolt' : 'fa-motorcycle') + '"></i></div>' +
-                            '<div class="res-details"><h4>' + esc(v.alias) + '</h4>' +
-                            '<p>' + vehicleSummary(v) + '</p>' +
-                            (faltan.length ? '<p style="font-size:12px;color:var(--yellow);">Detalles pendientes: ' + faltan.join(', ') + '</p>' : '') +
-                            '</div>' +
-                        '</div>' +
-                        '<div style="display:flex;gap:8px;">' +
-                            '<button class="btn btn-outline btn-sm" data-edit="' + esc(v.id) + '"><i class="fas fa-pen"></i> ' + (faltan.length ? 'Completar' : 'Editar') + '</button>' +
-                            '<button class="btn btn-danger btn-sm" data-delete="' + esc(v.id) + '"><i class="fas fa-trash"></i> Eliminar</button>' +
-                        '</div>' +
-                    '</div>' +
-                    '<div class="vehicle-editor" id="editor_' + esc(v.id) + '" style="display:none;"></div>' +
-                '</div>';
+                return '<div class="reservation-item">' +
+                    '<div class="res-info"><div class="res-station"><i class="fas fa-motorcycle"></i></div>' +
+                    '<div class="res-details"><h4>' + esc(v.alias) + '</h4><p>' + vehicleSummary(v) + '</p></div></div>' +
+                    '<button class="btn btn-danger btn-sm" data-delete="' + esc(v.id) + '"><i class="fas fa-trash"></i> Eliminar</button></div>';
             }).join('');
-            c.querySelectorAll('[data-edit]').forEach(function(b) {
-                b.addEventListener('click', function() { openVehicleEditor(b.getAttribute('data-edit')); });
-            });
             c.querySelectorAll('[data-delete]').forEach(function(b) {
-                b.addEventListener('click', function() { confirmDeleteVehicle(b.getAttribute('data-delete')); });
+                b.addEventListener('click', function() {
+                    var id = b.getAttribute('data-delete');
+                    if (confirm('¿Eliminar vehículo?')) {
+                        App.deleteVehicleAsync(id).then(function() {
+                            loadVehicleDropdown().then(renderVehicleManager);
+                            renderReservations();
+                        });
+                    }
+                });
             });
         }
-
-        function openVehicleEditor(id) {
-            var v  = vehiclesById[id];
-            var el = document.getElementById('editor_' + id);
-            if (!v || !el) return;
-            if (el.style.display === 'block') { el.style.display = 'none'; return; }
-            var prefix = 'edit_' + id;
-            el.innerHTML =
-                '<div class="form-row">' +
-                    '<div class="form-group"><label>Nombre *</label><input type="text" id="' + prefix + '_alias" maxlength="40" value="' + esc(v.alias) + '"></div>' +
-                    '<div class="form-group"><label>Tipo de batería *</label><select id="' + prefix + '_tipo_bateria">' +
-                        Object.keys(App.BATTERY_TYPES).map(function(t) {
-                            return '<option value="' + esc(t) + '"' + (t === (v.tipo_bateria || 'Litio-ion') ? ' selected' : '') + '>' + esc(t) + '</option>';
-                        }).join('') +
-                    '</select></div>' +
-                '</div>' +
-                '<div class="vehicle-details-fields"></div>' +
-                '<div style="display:flex;gap:8px;margin-top:12px;">' +
-                    '<button type="button" class="btn btn-primary btn-sm" data-save><i class="fas fa-save"></i> Guardar detalles</button>' +
-                    '<button type="button" class="btn btn-outline btn-sm" data-cancel>Cancelar</button>' +
-                '</div>';
-            bindDetailFields(el.querySelector('.vehicle-details-fields'), prefix, v, function() {});
-            el.style.display = 'block';
-            el.querySelector('[data-cancel]').addEventListener('click', function() { el.style.display = 'none'; });
-            el.querySelector('[data-save]').addEventListener('click', function() { saveVehicleDetails(id, prefix, this); });
-        }
-
-        function saveVehicleDetails(id, prefix, btn) {
-            var alias = document.getElementById(prefix + '_alias').value.trim();
-            if (!alias) { showAlert('El nombre del vehículo es obligatorio.', 'warning'); return; }
-            var details = readDetails(prefix);
-            var cambios = { alias: alias, tipo_bateria: document.getElementById(prefix + '_tipo_bateria').value };
-            // Los campos vaciados se eliminan del documento
-            DETAIL_FIELDS.forEach(function(f) {
-                cambios[f.key] = f.key in details ? details[f.key] : firebase.firestore.FieldValue.delete();
-            });
-            btn.disabled = true;
-            App.updateVehicleAsync(id, cambios)
-                .then(function() {
-                    showAlert('Detalles de "' + esc(alias) + '" guardados. Se usarán en la estimación.', 'success');
-                    return loadVehicleDropdown();
-                })
-                .then(renderVehicleManager)
-                .catch(function(err) { showAlert('Error: ' + esc(err.message), 'warning'); btn.disabled = false; });
-        }
-
-        function confirmDeleteVehicle(id) {
-            var v = vehiclesById[id];
-            if (!v || !confirm('¿Eliminar "' + v.alias + '" y su historial de reservaciones?')) return;
-            App.deleteVehicleAsync(id).then(function() {
-                if (selectedVehicle && selectedVehicle.id === id) {
-                    selectedVehicle = null;
-                    document.getElementById('vehicleSelect').value = '';
-                    document.getElementById('vehicleInfoBanner').innerHTML = '';
-                }
-                showAlert('"' + esc(v.alias) + '" eliminado.', 'success');
-                renderReservations();
-                return loadVehicleDropdown();
-            }).then(renderVehicleManager)
-              .catch(function(err) { showAlert('Error: ' + esc(err.message), 'warning'); });
-        }
-
-        // ── Formulario de reservación ─────────────────────────
 
         var preStation = App.getParam('station');
         if (preStation) document.getElementById('station').value = preStation;
 
-        var today = new Date().toISOString().split('T')[0];
+        var nowInit = new Date();
+        var today = nowInit.getFullYear() + '-' + pad2(nowInit.getMonth() + 1) + '-' + pad2(nowInit.getDate());
         document.getElementById('date').value = today;
         document.getElementById('date').min   = today;
+        document.getElementById('startTime').value = formatHMS(new Date(nowInit.getTime() + 5000));
+        document.getElementById('endTime').value   = formatHMS(new Date(nowInit.getTime() + 25000));
 
         ['currentCharge', 'targetCharge', 'chargerPower'].forEach(function(id) {
             document.getElementById(id).addEventListener('input', updateEstimate);
@@ -481,97 +408,74 @@
             var tar = parseFloat(document.getElementById('targetCharge').value);
             var pow = parseFloat(document.getElementById('chargerPower').value);
             var box = document.getElementById('estimate');
-            if (!v || !(cur >= 0) || !(tar > cur) || !(pow > 0)) {
-                box.style.display = 'none';
-                return;
-            }
+            if (!v || !(cur >= 0) || !(tar > cur) || !(pow > 0)) { box.style.display = 'none'; return; }
             var est = App.estimateCharge(v, cur, tar, pow);
-            var colors = { alta: 'var(--green)', media: 'var(--yellow)', baja: 'var(--red)' };
             document.getElementById('estTime').textContent   = formatHours(est.horas);
-            document.getElementById('estDetail').textContent =
-                'Energía de la red: ' + est.kwhRed.toFixed(2) + ' kWh · Potencia efectiva: ' + est.potencia + ' kW';
-            document.getElementById('estPrecision').innerHTML =
-                '<span style="color:' + colors[est.precision] + ';font-weight:600;">Precisión ' + est.precision + '</span>' +
-                (est.supuestos.length ? ' · Se supuso: ' + est.supuestos.map(esc).join(', ') + '. Agrega esos detalles para afinarla.' : '');
+            document.getElementById('estDetail').textContent = 'Energía de la red: ' + est.kwhRed.toFixed(2) + ' kWh · Potencia efectiva: ' + est.potencia + ' kW';
             box.style.display = 'block';
         }
 
         document.getElementById('resForm').addEventListener('submit', function(e) {
             e.preventDefault();
+            var stationId = parseInt(document.getElementById('station').value);
+            var date      = document.getElementById('date').value;
+            var startTime = App.normalizeTime(document.getElementById('startTime').value);
+            var endTime   = App.normalizeTime(document.getElementById('endTime').value);
             var cur = parseFloat(document.getElementById('currentCharge').value);
             var tar = parseFloat(document.getElementById('targetCharge').value);
             var pow = parseFloat(document.getElementById('chargerPower').value);
+
+            var newStart = Date.parse(date + 'T' + startTime);
+            var newEnd   = Date.parse(date + 'T' + endTime);
+
+            if (newStart >= newEnd) { showAlert('La hora de fin debe ser mayor a la de inicio.', 'warning'); return; }
             if (cur >= tar) { showAlert('La carga objetivo debe ser mayor que la carga actual.', 'warning'); return; }
 
+            var overlap = App.cachedReservations.some(function(r) {
+                if (r.stationId !== stationId || r.estado !== 'pendiente') return false;
+                var s  = Date.parse(r.date + 'T' + App.normalizeTime(r.startTime));
+                var en = Date.parse(r.date + 'T' + App.normalizeTime(r.endTime));
+                return newStart < en && newEnd > s;
+            });
+            if (overlap) { showAlert('La Estación ' + stationId + ' ya tiene una reserva en ese horario.', 'warning'); return; }
+
             var v = currentVehicle();
-            if (activeTab === 'registrado') {
-                if (!v) { showAlert('Selecciona un vehículo o cambia a "Nuevo vehículo".', 'warning'); return; }
-            } else if (!v || !v.alias || !v.tipo_bateria) {
-                showAlert('Completa tipo de vehículo, nombre y tipo de batería.', 'warning');
-                return;
-            }
+            if (activeTab === 'registrado' && !v) { showAlert('Selecciona un vehículo.', 'warning'); return; }
+            if (activeTab === 'nuevo' && (!v || !v.alias || !v.tipo_bateria)) { showAlert('Completa los datos obligatorios del vehículo.', 'warning'); return; }
 
             var est       = App.estimateCharge(v, cur, tar, pow);
             var submitBtn = document.querySelector('#resForm button[type="submit"]');
             submitBtn.disabled = true;
-            submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Guardando...';
 
             var saveNew = activeTab === 'nuevo' && document.getElementById('saveVehicleCheck').checked;
 
             function doReserve(vehiculoId) {
                 var r = {
-                    stationId:        parseInt(document.getElementById('station').value),
-                    date:             document.getElementById('date').value,
-                    startTime:        document.getElementById('startTime').value,
-                    endTime:          document.getElementById('endTime').value,
-                    vehicleType:      v.tipo,
-                    vehicleBrand:     v.marca || v.alias,
-                    batteryType:      v.tipo_bateria || 'Litio-ion',
-                    batteryCapacity:  Math.round(est.capacidadUtil * 100) / 100,
-                    currentCharge:    cur,
-                    targetCharge:     tar,
-                    estimatedHours:   est.horas,
-                    estimatedKwh:     Math.round(est.kwhRed * 100) / 100,
-                    estimatePrecision: est.precision,
-                    alias_vehiculo:   v.alias
+                    stationId: stationId, date: date, startTime: startTime, endTime: endTime,
+                    vehicleType: v.tipo, vehicleBrand: v.marca || v.alias,
+                    batteryType: v.tipo_bateria || 'Litio-ion',
+                    batteryCapacity: Math.round(est.capacidadUtil * 100) / 100,
+                    currentCharge: cur, targetCharge: tar,
+                    estimatedHours: est.horas, estimatedKwh: Math.round(est.kwhRed * 100) / 100,
+                    estimatePrecision: est.precision, alias_vehiculo: v.alias
                 };
                 if (vehiculoId) r.id_vehiculo = vehiculoId;
                 return App.addReservationAsync(r);
             }
 
-            var promise;
-            if (saveNew) {
-                var nuevo = Object.assign({}, v, { carga_estimada: cur });
-                promise = App.addVehicleAsync(nuevo).then(function(ref) { return doReserve(ref.id); });
-            } else if (activeTab === 'registrado') {
-                // Recordar el último estado de batería para prellenar la próxima vez
-                App.updateVehicleAsync(v.id, { carga_estimada: cur }).catch(function(err) { console.error(err); });
-                promise = doReserve(v.id);
-            } else {
-                promise = doReserve(null);
-            }
+            var promise = saveNew
+                ? App.addVehicleAsync(Object.assign({}, v, { carga_estimada: cur })).then(function(ref) { return doReserve(ref.id); })
+                : doReserve(activeTab === 'registrado' ? v.id : null);
 
-            promise
-                .then(function() {
-                    showAlert('Reservación creada — Estación ' + document.getElementById('station').value + ' · ' + esc(v.alias), 'success');
-                    document.getElementById('resForm').reset();
-                    document.getElementById('date').value           = today;
-                    document.getElementById('targetCharge').value   = '80';
-                    document.getElementById('chargerPower').value   = '1.5';
-                    document.getElementById('saveVehicleCheck').checked = true;
-                    document.getElementById('newDetails').open      = false;
-                    document.getElementById('estimate').style.display = 'none';
-                    document.getElementById('vehicleInfoBanner').innerHTML = '';
-                    document.getElementById('vehicleSelect').value  = '';
-                    selectedVehicle = null;
-                    loadVehicleDropdown();
-                    renderReservations();
-                })
-                .catch(function(err) { showAlert('Error: ' + esc(err.message), 'warning'); })
-                .finally(function() {
-                    submitBtn.disabled = false;
-                    submitBtn.innerHTML = '<i class="fas fa-check"></i> Confirmar Reservación';
-                });
+            promise.then(function() {
+                showAlert('Reservación creada — Estación ' + stationId, 'success');
+                loadVehicleDropdown();
+                renderReservations();
+            }).catch(function(err) {
+                showAlert('Error: ' + esc(err.message), 'warning');
+            }).finally(function() {
+                submitBtn.disabled = false;
+            });
         });
 
         function showAlert(msg, type) {
@@ -582,32 +486,72 @@
 
         function renderReservations() {
             App.getReservationsAsync().then(function(list) {
+                var nowMs = App.serverNow();
                 if (!list.length) {
                     document.getElementById('resList').innerHTML = '<div class="empty-state"><i class="fas fa-calendar-check"></i><p>No hay reservaciones activas</p></div>';
                     return;
                 }
                 document.getElementById('resList').innerHTML = list.map(function(r) {
-                    var vLabel = r.alias_vehiculo ? ' · <i class="fas fa-car"></i> ' + esc(r.alias_vehiculo) : '';
-                    return '<div class="reservation-item">' +
+                    var startMs  = Date.parse(r.date + 'T' + App.normalizeTime(r.startTime));
+                    var endMs    = Date.parse(r.date + 'T' + App.normalizeTime(r.endTime));
+                    var isActive = nowMs >= startMs && nowMs < endMs;
+                    var badge    = isActive ? '<span class="badge badge-charging" style="margin-left:8px;">EN CURSO (RELÉ ON)</span>' : '';
+
+                    return '<div class="reservation-item" style="' + (isActive ? 'border-color:var(--green);' : '') + '">' +
                         '<div class="res-info"><div class="res-station">E' + esc(r.stationId) + '</div>' +
-                        '<div class="res-details"><h4>' + esc(r.vehicleBrand) + ' — Estación ' + esc(r.stationId) + '</h4>' +
-                        '<p><i class="fas fa-calendar"></i> ' + App.formatDate(r.date) + ' · ' + esc(r.startTime) + ' - ' + esc(r.endTime) +
-                        ' · ' + esc(r.batteryCapacity) + ' kWh (' + esc(r.currentCharge) + '% → ' + esc(r.targetCharge) + '%)' + vLabel + '</p>' +
-                        '</div></div>' +
-                        '<button class="btn btn-danger btn-sm" data-cancel-res="' + esc(r.id) + '"><i class="fas fa-times"></i> Cancelar</button>' +
-                    '</div>';
+                        '<div class="res-details"><h4>' + esc(r.vehicleBrand) + ' — Estación ' + esc(r.stationId) + badge + '</h4>' +
+                        '<p><i class="fas fa-calendar"></i> ' + App.formatDate(r.date) + ' · <strong>' + esc(r.startTime) + ' - ' + esc(r.endTime) + '</strong>' +
+                        ' · ' + esc(r.batteryCapacity) + ' kWh (' + esc(r.currentCharge) + '% → ' + esc(r.targetCharge) + '%)</p></div></div>' +
+                        '<button class="btn btn-danger btn-sm" data-cancel-res="' + esc(r.id) + '"><i class="fas fa-times"></i> ' + (isActive ? 'Detener' : 'Cancelar') + '</button></div>';
                 }).join('');
+
                 document.querySelectorAll('[data-cancel-res]').forEach(function(b) {
-                    b.addEventListener('click', function() { cancelRes(b.getAttribute('data-cancel-res')); });
+                    b.addEventListener('click', function() {
+                        App.cancelReservationAsync(b.getAttribute('data-cancel-res')).then(renderReservations);
+                    });
                 });
-            }).catch(function(err) { console.error(err); });
+            });
         }
 
-        function cancelRes(id) {
-            App.cancelReservationAsync(id)
-                .then(function() { renderReservations(); })
-                .catch(function(err) { showAlert('Error al cancelar: ' + esc(err.message), 'warning'); });
-        }
+        window.addEventListener('simce:reservations-updated', renderReservations);
+
+        window.addEventListener('simce:mqtt-update', function() {
+            var b = document.getElementById('mqttStatusBadge');
+            b.className   = App.mqttConnected ? 'badge badge-available' : 'badge badge-offline';
+            b.textContent = App.mqttConnected ? 'HiveMQ Online' : 'HiveMQ Offline';
+            document.getElementById('jsonPreview').textContent = JSON.stringify(App.relayStates);
+        });
+
+        window.addEventListener('simce:tick', function(e) {
+            var now = e.detail.now;
+            var activeByStation = e.detail.activeByStation;
+            var states = e.detail.relayStates;
+
+            document.getElementById('liveClock').textContent = formatHMS(now);
+            document.getElementById('jsonPreview').textContent = JSON.stringify(states);
+
+            [1, 2, 3].forEach(function(id) {
+                var isOn = states['rele' + id] === 1;
+                var badge = document.getElementById('relayBadge' + id);
+                var count = document.getElementById('relayCount' + id);
+                var res   = activeByStation[id];
+
+                badge.className   = isOn ? 'badge badge-charging' : 'badge badge-offline';
+                badge.textContent = isOn ? 'ON' : 'OFF';
+
+                if (res) {
+                    var endMs   = Date.parse(res.date + 'T' + App.normalizeTime(res.endTime));
+                    var diffSec = Math.max(0, Math.ceil((endMs - now.getTime()) / 1000));
+                    var m = Math.floor(diffSec / 60);
+                    var s = pad2(diffSec % 60);
+                    count.textContent = m > 0 ? m + 'm ' + s + 's' : diffSec + 's';
+                    count.style.color = 'var(--green)';
+                } else {
+                    count.textContent = 'Disponible';
+                    count.style.color = '';
+                }
+            });
+        });
 
         loadVehicleDropdown();
         renderReservations();
